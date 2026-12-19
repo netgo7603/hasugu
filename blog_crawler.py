@@ -162,9 +162,22 @@ def parse_blog(html, log_no):
     og_desc_match = re.search(r'property="og:description"\s+content="([^"]+)"', html)
     description = og_desc_match.group(1).strip() if og_desc_match else ""
 
-    # 작성일 추출
-    date_match = re.search(r'<p class="blog_date">\s*([^<]+)\s*</p>', html)
-    post_date = date_match.group(1).strip() if date_match else ""
+    # 작성일 추출 (addDate 타임스탬프 우선 -> blog_date 내부 텍스트 fallback)
+    post_date = ""
+    add_date_match = re.search(r'addDate="(\d{10,13})"', html)
+    if add_date_match:
+        try:
+            ts = int(add_date_match.group(1))
+            if ts > 10**12:
+                ts = ts / 1000.0
+            dt = datetime.fromtimestamp(ts)
+            post_date = f"{dt.year}. {dt.month}. {dt.day}. {dt.hour}:{dt.minute:02d}"
+        except Exception:
+            post_date = ""
+    if not post_date:
+        date_block_match = re.search(r'<p class="blog_date"[^>]*>(.*?)</p>', html, re.DOTALL)
+        if date_block_match:
+            post_date = re.sub(r'<[^>]+>', '', date_block_match.group(1)).strip()
 
     # 카테고리 추출
     cat_match = re.search(r'class="blog_category"[^>]*><a[^>]*>([^<]+)</a>', html)
@@ -956,7 +969,7 @@ def update_blog_index():
     posts = []
     if os.path.exists(BLOG_DIR):
         for fname in sorted(os.listdir(BLOG_DIR), reverse=True):
-            if fname.endswith(".json"):
+            if fname.endswith(".json") and fname != "posts.json":
                 with open(os.path.join(BLOG_DIR, fname), "r", encoding="utf-8") as f:
                     try:
                         posts.append(json.load(f))

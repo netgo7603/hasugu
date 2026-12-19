@@ -1037,8 +1037,15 @@ def rebuild_rss(posts: list):
 
 def rebuild_robots():
 
-    """robots.txt 파일 생성/갱신"""
+    """robots.txt 파일 생성/갱신 (기존 인증 주석 보존)"""
     print("🤖 robots.txt 갱신 중...")
+    preserved_comments = []
+    if ROBOTS_FILE.exists():
+        with open(ROBOTS_FILE, 'r', encoding='utf-8') as f:
+            for line in f:
+                if line.strip().startswith("#"):
+                    preserved_comments.append(line.rstrip("\n"))
+
     robots_content = f'''User-agent: *
 Allow: /
 Disallow: /index_files/
@@ -1046,6 +1053,9 @@ Disallow: /index_files/
 Sitemap: {DOMAIN}/sitemap.xml
 Sitemap: {DOMAIN}/rss.xml
 '''
+    if preserved_comments:
+        robots_content += "\n" + "\n".join(preserved_comments) + "\n"
+
     with open(ROBOTS_FILE, 'w', encoding='utf-8') as f:
         f.write(robots_content)
     print("  ✅ robots.txt 갱신 완료!")
@@ -1402,8 +1412,8 @@ def update_blog_index(posts: list):
         }});
     }}
 
-    // posts.json 파일 비동기 로드 (캐시 방지 v=2)
-    fetch('posts.json?v=2')
+    // posts.json 파일 비동기 로드 (캐시 방지 v=3)
+    fetch('posts.json?v=3')
         .then(response => response.json())
         .then(data => {{
             allPosts = data;
@@ -1570,8 +1580,14 @@ def main():
         final_posts.append(meta)
         processed_log_nos.add(log_no)
 
-    # 날짜 역순 정렬 (최신글이 맨 앞)
-    final_posts.sort(key=lambda x: x.get("date", ""), reverse=True)
+    # 최신 포스트(log_no 내림차순) 기준 정렬
+    def _post_sort_key(post_item):
+        try:
+            return int(re.sub(r'\D', '', str(post_item.get("log_no", "0"))) or 0)
+        except Exception:
+            return 0
+
+    final_posts.sort(key=_post_sort_key, reverse=True)
 
     # 2단계: 이전글/다음글 포함 HTML 최종 생성 및 저장
     print("\n🔗 이전글 / 다음글 체인 링크 렌더링 중...")
@@ -1605,7 +1621,7 @@ def main():
         except Exception as e:
             print(f"  ⚠️ 구 파일 삭제 실패: {f.name} ({e})")
 
-    final_posts.sort(key=lambda x: x.get("date", ""), reverse=True)
+    final_posts.sort(key=_post_sort_key, reverse=True)
 
     update_blog_index(final_posts)
     rebuild_sitemap(final_posts)
