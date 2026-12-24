@@ -193,6 +193,14 @@ def clean_html_to_text(html_content: str) -> str:
     text = re.sub(r'\s+', ' ', text)
     return text.strip()
 
+PHONE_SANITIZE_RE = re.compile(r'(?<!\d)(?:010[-.\s]?\d{4}[-.\s]?\d{4}|010[-.\s]?\d{8}|050\d[-.\s]?\d{3,4}[-.\s]?\d{4})(?!\d)')
+
+def sanitize_phone_numbers(text: str) -> str:
+    """텍스트 내 모든 010/050 전화번호를 공식 번호(010-5615-2118)로 통일"""
+    if not text:
+        return text
+    return PHONE_SANITIZE_RE.sub(COMPANY_PHONE, text)
+
 # ============================================================
 # 2. 신규 포스트의 지역 및 서비스 스마트 분석기
 # ============================================================
@@ -452,11 +460,11 @@ def extract_paragraphs_and_images_from_html(html_file_path: Path) -> dict:
                 images.append(clean_img)
 
     return {
-        "sec1_p": [p for p in sections["sec1"] if p],
-        "sec2_p": [p for p in sections["sec2"] if p],
-        "sec3_p": [p for p in sections["sec3"] if p],
-        "sec4_p": [p for p in sections["sec4"] if p],
-        "quote": quote,
+        "sec1_p": [sanitize_phone_numbers(p) for p in sections["sec1"] if p],
+        "sec2_p": [sanitize_phone_numbers(p) for p in sections["sec2"] if p],
+        "sec3_p": [sanitize_phone_numbers(p) for p in sections["sec3"] if p],
+        "sec4_p": [sanitize_phone_numbers(p) for p in sections["sec4"] if p],
+        "quote": sanitize_phone_numbers(quote),
         "images": images
     }
 
@@ -1492,6 +1500,8 @@ def main():
             print(f"❌ [오류] {json_name} 로드 실패: {e}")
             continue
 
+        meta["title"] = sanitize_phone_numbers(meta.get("title", ""))
+        meta["description"] = sanitize_phone_numbers(meta.get("description", ""))
         title = meta.get("title", "")
         candidates = [
             meta.get("html_file"),

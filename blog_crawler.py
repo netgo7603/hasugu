@@ -13,6 +13,7 @@ import io
 import re
 import json
 import time
+import subprocess
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -919,6 +920,20 @@ def run(log_no):
         first_img_path = list(img_map.values())[0]
         print(f"      [안내] 커버 이미지가 없거나 실패하여 첫 번째 이미지({first_img_path})를 커버로 대체합니다.")
         cover_image_local = first_img_path
+
+    # 3-1. 다운로드된 이미지 내 타 전화번호 워터마크 자동 치환 (010-5615-2118)
+    patcher_bin = os.path.join(BASE_DIR, "patch_images")
+    if os.path.exists(patcher_bin):
+        print("      [전화번호 패치] 다운로드된 이미지 OCR 검사 및 010-5615-2118 치환 중...")
+        subprocess.run([patcher_bin, images_dir], cwd=BASE_DIR, capture_output=True, text=True)
+
+    # 3-2. 본문/설명 내 타 전화번호 텍스트 자동 치환 (010-5615-2118)
+    phone_pattern = re.compile(r'(?<!\d)(?:010[-.\s]?\d{4}[-.\s]?\d{4}|010[-.\s]?\d{8}|050\d[-.\s]?\d{3,4}[-.\s]?\d{4})(?!\d)')
+    def _replace_phone(m):
+        return "010-5615-2118"
+    data["title"] = phone_pattern.sub(_replace_phone, data["title"])
+    data["description"] = phone_pattern.sub(_replace_phone, data["description"])
+    data["content_html"] = phone_pattern.sub(_replace_phone, data["content_html"])
 
     # GEO/SEO 정보 추출 및 슬러그 결정
     body_text_clean = clean_html_to_text(data["content_html"])
