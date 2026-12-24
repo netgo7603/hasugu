@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-네이버 블로그 RSS 피드(hasugu80, hasugu2118)를 주기적으로 조회하여
-새로 작성된 블로그 글이 있으면 blog_crawler.py로 크롤링하고,
+네이버 블로그 RSS 피드(hasugu80, hasugu2118, lymin80)를 주기적으로 조회하여
+새로 작성된 하수구 관련 블로그 글이 있으면 blog_crawler.py로 크롤링하고,
 process_seo_geo_all.py로 SEO/GEO·인덱스·사이트맵·RSS를 갱신한 뒤
 Cloudflare Pages(Git push)로 안전하게 자동 배포하는 스크립트입니다.
+
+- hasugu80 / hasugu2118: 신규 글 즉시 전체 동기화
+- lymin80: 인테리어/페인트 글 제외, 하수구/배관 글만 선별하여 하루 1건씩 자동 동기화
 """
 
 import os
@@ -23,11 +26,27 @@ from email.utils import parsedate_to_datetime
 # ============================================================
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 BLOG_DIR = os.path.join(BASE_DIR, "blog")
-DEFAULT_RSS_URLS = [
+STATE_FILE = os.path.join(BASE_DIR, "lymin80_sync_state.json")
+
+PRIMARY_RSS_URLS = [
     "https://rss.blog.naver.com/hasugu80.xml",
     "https://rss.blog.naver.com/hasugu2118.xml",
 ]
+DAILY_LYMIN80_RSS_URL = "https://rss.blog.naver.com/lymin80.xml"
+DAILY_LYMIN80_LIMIT = 1
+
 CLOUDFLARE_SAFE_FILE_LIMIT = 19500
+
+EXCLUDED_CATEGORIES = ("인테리어", "페인트", "주얼리", "쿠팡")
+EXCLUDED_TITLE_KEYWORDS = (
+    "페인트", "탄성코트", "중문", "도장", "유럽미장", "규조토",
+    "아트월", "결로 방지", "결로 페인트", "리폼", "인테리어", "주얼리",
+)
+HASUGU_INCLUDE_KEYWORDS = (
+    "하수구", "하수도", "배관", "싱크대", "씽크대", "변기", "배수구",
+    "배수관", "오수관", "맨홀", "역류", "고압세척", "누수", "개수대",
+    "세탁실", "화장실", "욕실", "통수", "막힘", "뚫음", "뚫는", "스케일링",
+)
 
 HEADERS = {
     "User-Agent": (
@@ -42,7 +61,7 @@ HEADERS = {
 
 
 # ============================================================
-# 1. RSS 피드 읽어오기
+# 1. RSS 피드 읽어오기 & 파싱
 # ============================================================
 def fetch_rss(url):
     print(f"📡 RSS 피드 가져오는 중: {url}")
@@ -62,9 +81,6 @@ def fetch_rss(url):
         return None
 
 
-# ============================================================
-# 2. RSS XML 파싱하여 포스트 목록 추출
-# ============================================================
 def parse_rss_items(xml_data):
     if not xml_data:
         return []
@@ -81,8 +97,10 @@ def parse_rss_items(xml_data):
         link_elem = item.find("link")
         guid_elem = item.find("guid")
         pub_date_elem = item.find("pubDate")
+        cat_elem = item.find("category")
 
         title = title_elem.text.strip() if title_elem is not None and title_elem.text else ""
+        category = cat_elem.text.strip() if cat_elem is not None and cat_elem.text else ""
         link = ""
         if link_elem is not None and link_elem.text:
             link = link_elem.text.strip()
@@ -108,12 +126,26 @@ def parse_rss_items(xml_data):
         if log_no:
             items.append({
                 "title": title,
+                "category": category,
                 "link": link,
                 "log_no": log_no,
                 "pub_date": pub_date,
             })
 
     return items
+
+
+def is_hasugu_post(post):
+    """lymin80 블로그에서 하수구/배관 관련 글만 선별 (인테리어/페인트 등 제외)"""
+    cat = post.get("category", "")
+    title = post.get("title", "")
+    for ex_cat in EXCLUDED_CATEGORIES:
+        if ex_cat in cat:
+            return False
+    for ex_kw in EXCLUDED_TITLE_KEYWORDS:
+        if ex_kw in title:
+            return False
+    return any(kw in title for kw in HASUGU_INCLUDE_KEYWORDS)
 
 
 def get_existing_html_ids():
@@ -126,6 +158,21 @@ def get_existing_html_ids():
             if m:
                 existing.add(m.group(1))
     return existing
+
+
+def load_daily_state():
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {}
+
+
+def save_daily_state(state):
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
 
 
 def backfill_rss_date(log_no, pub_date):
@@ -149,7 +196,7 @@ def backfill_rss_date(log_no, pub_date):
 
 
 # ============================================================
-# 3. Cloudflare Pages(Git Push) 배포
+# 2. Cloudflare Pages(Git Push) 배포
 # ============================================================
 def _collect_referenced_assets():
     """posts.json 및 모든 blog/*.html에서 실제 참조하는 이미지 경로만 수집"""
@@ -215,7 +262,6 @@ def deploy_to_cloudflare_pages(new_count):
     to_stage.extend(html_files)
     to_stage.extend(referenced_imgs)
 
-    # 배치 단위로 git add 실행 (ARG_MAX 방지)
     batch_size = 500
     for idx in range(0, len(to_stage), batch_size):
         res = run_git(["add", "--"] + to_stage[idx : idx + batch_size])
@@ -245,7 +291,6 @@ def deploy_to_cloudflare_pages(new_count):
         return False
     print(f"  ✅ 커밋 완료: {commit_msg}")
 
-    # 현재 브랜치(dev) 및 main 브랜치 동기화 푸시
     for push_args in [["push", "origin", "HEAD:dev"], ["push", "origin", "HEAD:main"]]:
         push_res = run_git(push_args)
         if push_res.returncode != 0:
@@ -253,7 +298,6 @@ def deploy_to_cloudflare_pages(new_count):
             return False
         print(f"  ✅ git {' '.join(push_args)} 성공")
 
-    # 로컬 main 브랜치도 HEAD로 동기화 (현재 브랜치가 main이 아닐 때)
     branch_res = run_git(["rev-parse", "--abbrev-ref", "HEAD"])
     if branch_res.stdout.strip() != "main":
         run_git(["branch", "-f", "main", "HEAD"])
@@ -266,51 +310,75 @@ def deploy_to_cloudflare_pages(new_count):
 # 메인 제어 루프
 # ============================================================
 def main():
-    if len(sys.argv) > 1:
-        rss_urls = [
-            arg.strip()
-            for arg in sys.argv[1:]
-            if arg.startswith("http://") or arg.startswith("https://")
-        ]
-        if not rss_urls:
-            rss_urls = DEFAULT_RSS_URLS
-    else:
-        rss_urls = DEFAULT_RSS_URLS
+    daily_limit = DAILY_LYMIN80_LIMIT
+    skip_deploy = "--no-deploy" in sys.argv
+    if "--limit" in sys.argv:
+        try:
+            idx = sys.argv.index("--limit")
+            daily_limit = int(sys.argv[idx + 1])
+        except Exception:
+            pass
 
-    print(f"\n[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] 블로그 자동화 스크립트 실행 시작")
+    now = datetime.now()
+    today_str = now.strftime("%Y-%m-%d")
+    print(f"\n[{now.strftime('%Y-%m-%d %H:%M:%S')}] 블로그 자동화 스크립트 실행 시작")
     existing_ids = get_existing_html_ids()
     print(f"📂 현재 로컬 보유 포스트 수: {len(existing_ids)}개")
 
     new_crawled_count = 0
     crawler_script = os.path.join(BASE_DIR, "blog_crawler.py")
 
-    for rss_url in rss_urls:
+    def crawl_post(post):
+        nonlocal new_crawled_count
+        log_no = post["log_no"]
+        title = post["title"]
+        print(f"  🚀 크롤링 시작: {title} (log_no: {log_no})")
+        cmd = [sys.executable, crawler_script, post["link"]]
+        result = subprocess.run(cmd, cwd=BASE_DIR, capture_output=True, text=True)
+        if result.returncode == 0:
+            print("      ✅ 크롤링 성공")
+            backfill_rss_date(log_no, post.get("pub_date", ""))
+            existing_ids.add(log_no)
+            new_crawled_count += 1
+            return True
+        else:
+            print(f"      ❌ 크롤링 실패 (Exit Code: {result.returncode})")
+            print(f"      에러 로그: {result.stderr.strip()[:500]}")
+            return False
+
+    # 1) hasugu80, hasugu2118: 신규 글 즉시 동기화
+    for rss_url in PRIMARY_RSS_URLS:
         xml_data = fetch_rss(rss_url)
         posts = parse_rss_items(xml_data)
-        if not posts:
-            print(f"ℹ️ 포스트가 없거나 RSS 파싱 실패: {rss_url}")
-            continue
-
         print(f"📝 RSS 피드({rss_url})에서 총 {len(posts)}개의 포스트 발견")
-        for i, post in enumerate(posts, 1):
-            log_no = post["log_no"]
-            title = post["title"]
-
-            if log_no in existing_ids:
+        for post in posts:
+            if post["log_no"] in existing_ids:
                 continue
+            crawl_post(post)
 
-            print(f"[{i}/{len(posts)}] 🚀 새 포스트 발견! 크롤링 시작: {title} (log_no: {log_no})")
-            cmd = [sys.executable, crawler_script, post["link"]]
-            result = subprocess.run(cmd, cwd=BASE_DIR, capture_output=True, text=True)
+    # 2) lymin80: 하수구 글만 선별하여 하루 daily_limit건(기본 1건)씩 자동 동기화
+    state = load_daily_state()
+    synced_today = state.get(today_str, [])
+    remaining_quota = max(0, daily_limit - len(synced_today))
 
-            if result.returncode == 0:
-                print("      ✅ 크롤링 성공")
-                backfill_rss_date(log_no, post.get("pub_date", ""))
-                existing_ids.add(log_no)
-                new_crawled_count += 1
-            else:
-                print(f"      ❌ 크롤링 실패 (Exit Code: {result.returncode})")
-                print(f"      에러 로그: {result.stderr.strip()[:500]}")
+    if remaining_quota <= 0:
+        print(f"ℹ️ lymin80 오늘({today_str}) 할당량({daily_limit}건) 이미 동기화 완료됨: {synced_today}")
+    else:
+        xml_data = fetch_rss(DAILY_LYMIN80_RSS_URL)
+        posts = parse_rss_items(xml_data)
+        candidates = [
+            p for p in posts
+            if p["log_no"] not in existing_ids and is_hasugu_post(p)
+        ]
+        print(f"📝 RSS 피드({DAILY_LYMIN80_RSS_URL}) 하수구 후보 {len(candidates)}건 (오늘 잔여 할당: {remaining_quota}건)")
+        for post in candidates[:remaining_quota]:
+            if crawl_post(post):
+                synced_today.append(post["log_no"])
+                state[today_str] = synced_today
+                # 최근 30일 기록만 유지
+                for k in sorted(state.keys())[:-30]:
+                    del state[k]
+                save_daily_state(state)
 
     if new_crawled_count > 0:
         print(f"\n🎉 {new_crawled_count}개의 새로운 포스트가 추가되었습니다.")
@@ -319,7 +387,8 @@ def main():
         seo_result = subprocess.run([sys.executable, seo_script], cwd=BASE_DIR, capture_output=True, text=True)
         if seo_result.returncode == 0:
             print("  ✅ SEO/GEO 최적화 및 사이트맵 갱신 완료!")
-            deploy_to_cloudflare_pages(new_crawled_count)
+            if not skip_deploy:
+                deploy_to_cloudflare_pages(new_crawled_count)
         else:
             print("  ❌ [오류] SEO/GEO 최적화 실패 (배포 중단)")
             print(seo_result.stderr[:1000])

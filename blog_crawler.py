@@ -933,6 +933,7 @@ def run(log_no):
 
     # 메타데이터 JSON 저장 (인덱스 페이지 생성용)
     meta = {
+        "blog_id": blog_id,
         "log_no": log_no,
         "title": data["title"],
         "description": data["description"],

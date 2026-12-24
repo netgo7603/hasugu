@@ -6,5 +6,7 @@ patch_images
 blog/*.json
 !blog/posts.json
 auto_crawler.log
+lymin80_sync_state.json
+
 
 
